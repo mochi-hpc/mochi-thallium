@@ -157,8 +157,8 @@ TEST_CASE("type check matching int arg and return value succeeds") {
 // ── Test 6 ──────────────────────────────────────────────────────────────────
 // Intentional arg type mismatch: server expects int, client sends double.
 // The type checker must detect the mismatch and not invoke the handler.
-// We use a 1-second RPC timeout so the call doesn't block forever if the
-// server sends no response after detecting the mismatch.
+// The server must respond with an error. The 5-second RPC timeout only
+// prevents the test from hanging if it does not.
 TEST_CASE("type check rejects mismatched arg type") {
     tl::engine myEngine("tcp", THALLIUM_SERVER_MODE, true);
     std::string addr = static_cast<std::string>(myEngine.self());
@@ -172,8 +172,9 @@ TEST_CASE("type check rejects mismatched arg type") {
     auto rpc = myEngine.define("int_mismatch_check");
     tl::endpoint ep = myEngine.lookup(addr);
 
-    // double ≠ int → type error on server; timed() prevents indefinite hang.
-    REQUIRE_THROWS(rpc.on(ep).timed(std::chrono::seconds(1), 3.14));
+    // double ≠ int → type error on server, reported to the client.
+    REQUIRE_THROWS_AS(rpc.on(ep).timed(std::chrono::seconds(5), 3.14),
+                      tl::margo_exception);
     REQUIRE_FALSE(handler_called);
 
     myEngine.finalize();

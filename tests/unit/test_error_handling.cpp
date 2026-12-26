@@ -9,7 +9,74 @@
 
 namespace tl = thallium;
 
+// Type that can be sent but whose deserialization always fails
+struct FailsToDecode {
+    int value = 0;
+
+    template <typename A> void save(A& ar) const { ar & value; }
+
+    template <typename A> void load(A&) {
+        throw std::runtime_error("cannot decode");
+    }
+};
+
 TEST_SUITE("Error Handling") {
+
+TEST_CASE("argument decoding failure is reported to the caller") {
+    tl::engine myEngine("tcp", THALLIUM_SERVER_MODE, true);
+    std::string addr = static_cast<std::string>(myEngine.self());
+
+    std::atomic<bool> handler_called{false};
+    myEngine.define("bad_arg",
+                    [&](const tl::request& req, const FailsToDecode&) {
+                        handler_called = true;
+                        req.respond(0);
+                    });
+    myEngine.define("good_arg", [](const tl::request& req, int val) {
+        req.respond(val);
+    });
+
+    auto         bad_rpc  = myEngine.define("bad_arg");
+    auto         good_rpc = myEngine.define("good_arg");
+    tl::endpoint self_ep  = myEngine.lookup(addr);
+    auto         timeout  = std::chrono::seconds(5);
+
+    // the caller gets an error from the server rather than a timeout
+    REQUIRE_THROWS_AS(bad_rpc.on(self_ep).timed(timeout, FailsToDecode{}),
+                      tl::margo_exception);
+    auto request = bad_rpc.on(self_ep).timed_async(timeout, FailsToDecode{});
+    REQUIRE_THROWS_AS(request.wait(), tl::margo_exception);
+    REQUIRE_FALSE(handler_called.load());
+
+    // the server keeps serving RPCs
+    int result = good_rpc.on(self_ep).timed(timeout, 42);
+    REQUIRE(result == 42);
+
+    myEngine.finalize();
+}
+
+TEST_CASE("argument decoding failure with responses disabled") {
+    tl::engine myEngine("tcp", THALLIUM_SERVER_MODE, true);
+    std::string addr = static_cast<std::string>(myEngine.self());
+
+    myEngine.define("bad_arg_noresp",
+                    [](const tl::request&, const FailsToDecode&) {})
+        .disable_response();
+    myEngine.define("good_arg", [](const tl::request& req, int val) {
+        req.respond(val);
+    });
+
+    auto bad_rpc = myEngine.define("bad_arg_noresp");
+    bad_rpc.disable_response();
+    auto         good_rpc = myEngine.define("good_arg");
+    tl::endpoint self_ep  = myEngine.lookup(addr);
+
+    REQUIRE_NOTHROW(bad_rpc.on(self_ep)(FailsToDecode{}));
+    int result = good_rpc.on(self_ep).timed(std::chrono::seconds(5), 42);
+    REQUIRE(result == 42);
+
+    myEngine.finalize();
+}
 
 TEST_CASE("exception invalid address lookup") {
     tl::engine client("tcp", THALLIUM_CLIENT_MODE);

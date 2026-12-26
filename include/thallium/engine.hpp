@@ -1085,18 +1085,29 @@ engine::define(const std::string&                               name,
                 };
                 std::tuple<typename std::decay<T1>::type,
                    typename std::decay<Tn>::type...> iargs;
-            meta_proc_fn mproc = [mid, &iargs](hg_proc_t proc) {
+            meta_proc_fn mproc = [mid, &iargs](hg_proc_t proc) -> hg_return_t {
                 auto ctx = std::tuple<>(); // TODO make this context available as argument
-                return proc_object_decode(proc, iargs, mid, ctx);
+                // exceptions must not propagate through Mercury's C frames
+                try {
+                    return proc_object_decode(proc, iargs, mid, ctx);
+                } catch(const std::exception& ex) {
+                    margo_error(mid, "[thallium] Could not decode RPC arguments: %s",
+                                ex.what());
+                } catch(...) {
+                    margo_error(mid, "[thallium] Could not decode RPC arguments");
+                }
+                return HG_OTHER_ERROR;
             };
             hg_return_t ret = margo_get_input(r.m_handle, &mproc);
-            if(ret != HG_SUCCESS)
-                return ret;
-            ret = margo_free_input(r.m_handle, &mproc);
-            if(ret != HG_SUCCESS)
-                return ret;
+            if(ret == HG_SUCCESS)
+                ret = margo_free_input(r.m_handle, &mproc);
+            if(ret != HG_SUCCESS) {
+                // the handler cannot be called, send the error to the caller
+                // (does nothing if the RPC has responses disabled)
+                __margo_respond_with_error(r.m_handle, ret);
+                return;
+            }
             apply_function_to_tuple(call_function, iargs);
-            return HG_SUCCESS;
         };
 
     auto ret = margo_register_data(m_mid, id, (void*)cb_data, free_rpc_callback_data);
